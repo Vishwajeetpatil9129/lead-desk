@@ -270,3 +270,84 @@ After the fix:
   in the regression tests.
 - Existing functionality and performance tests continued
   to pass.
+
+  ## Issue 5 — Existing notes appear empty after migration
+
+### Reported symptom
+
+After the latest database migration, existing notes
+appeared empty when viewing lead details.
+
+### Root cause
+
+Migration 003 introduced a new content column to
+replace the existing body column.
+
+The backfill statement used WHERE content IS NOT NULL.
+Existing records had NULL content immediately after
+the column was added, so none of their original note
+text was copied.
+
+The API retrieved content as text, causing existing
+notes to appear empty despite the original text
+remaining available in body.
+
+The seed script also inserted notes using only the
+body column, creating the same problem in freshly
+seeded databases.
+
+### Fix
+
+Added a corrective migration,
+004_backfill_notes_content.sql, to copy body into
+content only where content IS NULL.
+
+This preserves existing valid content and retains
+the original body values.
+
+Previously applied migrations 001 through 003 were
+left unchanged.
+
+Updated the seed script to populate both body and
+content consistently with the note creation API.
+
+### Regression tests
+
+File: test/notes-migration.test.js
+
+The upgrade test applies migrations 001 and 002,
+inserts a historical note, applies migration 003,
+and then applies any remaining migrations.
+
+It verifies that historical text is restored in the
+database and returned correctly by the API.
+
+It also verifies that existing edited content is
+preserved when it differs from the original body.
+
+A second test creates a freshly seeded database and
+verifies that seeded notes contain readable text
+in both the database and API response.
+
+### Verification
+
+Before the fix, both migration-related regression
+tests failed.
+
+After the fix, all 28 tests passed.
+
+A temporary existing database containing 399 affected
+notes was upgraded successfully.
+
+- Total notes before migration: 399
+- Total notes after migration: 399
+- Missing content before migration: 399
+- Missing content after migration: 0
+
+Running the migration command again reported
+"Nothing to apply".
+
+### Deployment
+
+Back up the existing database and run npm run migrate.
+No database deletion or reseeding is required.
