@@ -40,3 +40,36 @@ test('Leads today stays consistent across API instances sharing the same databas
   assert.equal(first.body.leadsToday, 1);
   assert.equal(next.body.leadsToday, 1);
 });
+
+test('Leads today resets at IST midnight without another submission', async (t) => {
+  let now = new Date('2026-12-23T23:59:59.999+05:30');
+
+  const server = await startTestServer({
+    clock: () => now,
+  });
+
+  t.after(() => server.close());
+
+  const lead = await server.request('/api/leads', {
+    method: 'POST',
+    body: {
+      name: 'Test',
+      email: 'test@example.com',
+      message: 'Hello',
+    },
+  });
+
+  assert.equal(lead.status, 201);
+
+  server.db.prepare(
+    'UPDATE leads SET created_at = ? WHERE id = ?'
+  ).run(now.toISOString(), lead.body.id);
+
+  const before = await server.request('/api/stats');
+  assert.equal(before.body.leadsToday, 1);
+
+  now = new Date('2026-12-24T00:00:00+05:30');
+
+  const after = await server.request('/api/stats');
+  assert.equal(after.body.leadsToday, 0);
+});
