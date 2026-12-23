@@ -52,3 +52,73 @@ to the previous IST calendar day are included in the summary.
 - Before the fix — 4 tests passed, 1 failed.
 - After the fix — all 5 tests passed.
 - Verified identical date boundaries under UTC and Asia/Kolkata.
+
+## Incident 2 — Leads today counter unexpectedly resets to zero
+
+### Reported symptom
+
+The Leads today counter intermittently drops to zero
+in production, while appearing to work correctly on
+the developer's laptop.
+
+### Root cause
+
+The counter was maintained using in-memory variables
+inside createApp().
+
+In production, AWS Lambda runs multiple independent
+application instances. Each instance maintained its own
+counter, and newly created instances started at zero
+regardless of the leads already stored in SQLite.
+
+The dashboard could therefore receive different counts
+depending on which instance handled the request.
+
+The counter also checked for a date change only when
+a new enquiry was submitted. This allowed yesterday's
+count to remain visible after midnight.
+
+### Fix
+
+Removed the in-memory counter and manual reset logic
+from server/app.js.
+
+GET /api/stats now calculates the count directly from
+the shared SQLite database using a single COUNT(*) query.
+
+The query uses IST calendar-day boundaries converted to
+UTC to match the existing timestamp storage. Today's
+midnight is inclusive and tomorrow's midnight is exclusive.
+
+The existing API response format remains unchanged.
+
+### Regression tests
+
+File: test/stats.test.js
+
+1. Multiple API instances
+
+   Two independent Express instances share the same
+   SQLite database. A lead is submitted through the first
+   instance, and both instances must return the same count.
+
+2. Midnight rollover
+
+   A lead is created immediately before IST midnight.
+   The simulated clock advances to midnight without
+   submitting another enquiry. The counter must return zero.
+
+The existing test helper was minimally updated to allow
+an optional shared database.
+
+### Verification
+
+Before the fix:
+- Multiple instances: expected 1, received 0.
+- Midnight rollover: expected 0, received 1.
+- 5 tests passed, 2 failed.
+
+After the fix:
+- Both regression tests passed.
+- All 7 tests passed under UTC and Asia/Kolkata.
+- Existing application tests continued to pass.
