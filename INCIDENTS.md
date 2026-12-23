@@ -351,3 +351,93 @@ Running the migration command again reported
 
 Back up the existing database and run npm run migrate.
 No database deletion or reseeding is required.
+
+## 6. Duplicate leads and thank-you emails
+
+### Reported Issue
+
+Some customers received multiple thank-you messages and
+their enquiries appeared more than once in the leads list.
+
+### Investigation
+
+I traced the enquiry submission flow from the React form
+through the API, database insertion and email generation.
+
+The frontend already generated a submission ID for each
+enquiry. However, the backend did not enforce uniqueness
+using this identifier.
+
+Repeated and concurrent submissions were reproduced using
+both single and multiple API instances sharing a database.
+
+### Root Cause
+
+The API processed every request independently and queued
+the thank-you email before inserting the lead.
+
+There was no database-level duplicate prevention or atomic
+transaction covering both operations.
+
+As a result, retries and simultaneous submissions could
+create multiple leads and multiple emails.
+
+### Fix
+
+Added migration 005_submission_ids.sql to index submission
+IDs and prevent repeated non-null IDs through a database
+trigger.
+
+Existing duplicate records and their associated notes are
+preserved.
+
+The submission endpoint now uses a SQLite transaction to
+insert the lead and queue its thank-you message together.
+
+Repeated submissions return the existing lead ID without
+creating another lead or email.
+
+If email queue insertion fails, the transaction rolls back,
+allowing the submission to be retried safely.
+
+A SQLite busy timeout handles brief write contention between
+database connections.
+
+### Regression Tests
+
+`test/submissions.test.js`
+
+Seven regression tests cover:
+
+- Retrying a successful submission.
+- Concurrent submissions on one API instance.
+- Concurrent submissions across multiple API instances.
+- Separate enquiries with different submission IDs.
+- Requests without submission IDs.
+- Preservation of historical duplicates and associated notes.
+- Transaction rollback and recovery after email queue failure.
+
+### Verification
+
+The original three duplicate submission regression tests
+failed before the fix.
+
+Additional tests were introduced to verify migration safety
+and recovery from email queue failures.
+
+After implementation, all 35 tests passed locally.
+
+### Production Considerations
+
+The supplied application simulates email delivery through
+a SQLite outbox table.
+
+The transaction ensures that a successfully created lead and
+its queued thank-you message are committed together.
+
+An external email provider would require an outbox dispatcher
+and appropriate delivery idempotency to handle delivery retries.
+
+Requests without submission IDs remain independent to preserve
+backward compatibility. Such requests cannot be deduplicated
+using the submission ID mechanism.
