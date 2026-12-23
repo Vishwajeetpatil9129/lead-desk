@@ -1,5 +1,5 @@
 import express from 'express';
-import { createMailer } from './lib/mailer.js';
+import { createMailer, enqueueEmail } from './lib/mailer.js';
 import { leadScope } from './lib/access.js';
 import { runDigest } from './lib/digest.js';
 
@@ -30,26 +30,88 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   });
 
   // Public enquiry form.
-  app.post('/api/leads', async (req, res) => {
-    const { name, email, phone, message, team, submission_id } = req.body ?? {};
-    if (!name?.trim() || !email?.includes('@') || !message?.trim()) {
-      return res.status(400).json({ error: 'Name, a valid email and a message are required' });
-    }
-    const leadTeam = TEAMS.includes(team) ? team : 'sales';
+  app.post('/api/leads', (req, res) => {
+  const {
+    name,
+    email,
+    phone,
+    message,
+    team,
+    submission_id,
+  } = req.body ?? {};
 
-    await mailer.send({
-      to: email,
-      subject: 'Thanks for your enquiry',
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+  if (
+    !name?.trim() ||
+    !email?.includes('@') ||
+    !message?.trim()
+  ) {
+    return res.status(400).json({
+      error: 'Name, a valid email and a message are required',
     });
+  }
 
-    const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
+  const leadTeam = TEAMS.includes(team) ? team : 'sales';
 
+  const key = submission_id === ''
+    ? null
+    : submission_id ?? null;
 
-    res.status(201).json({ id: Number(result.lastInsertRowid) });
+  let lead;
+  let created;
+  let started = false;
+
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    started = true;
+
+    lead = db.prepare(`
+      INSERT INTO leads
+        (name, email, phone, message, team, submission_id)
+      VALUES (?, ?, ?, ?, ?, ?)
+      RETURNING id
+    `).get(
+      name.trim(),
+      email.trim(),
+      phone ?? null,
+      message.trim(),
+      leadTeam,
+      key
+    );
+
+    created = Boolean(lead);
+
+    if (created) {
+      enqueueEmail(db, {
+        to: email,
+        subject: 'Thanks for your enquiry',
+        body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+      });
+    } else {
+      lead = db.prepare(`
+        SELECT id
+        FROM leads
+        WHERE submission_id = ?
+        ORDER BY id
+        LIMIT 1
+      `).get(key);
+    }
+
+    db.exec('COMMIT');
+
+  } catch (error) {
+    if (started) db.exec('ROLLBACK');
+
+    console.error('Enquiry transaction failed', error.code);
+
+    return res.status(503).json({
+      error: 'Could not save enquiry. Please retry.',
+    });
+  }
+
+  res.status(created ? 201 : 200).json({
+    id: lead.id,
   });
+});
 
   app.get('/api/stats', (req, res) => {
   // Convert today's IST boundaries to UTC to match stored timestamps.
