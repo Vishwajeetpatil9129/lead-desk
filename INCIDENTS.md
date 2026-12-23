@@ -122,3 +122,79 @@ After the fix:
 - Both regression tests passed.
 - All 7 tests passed under UTC and Asia/Kolkata.
 - Existing application tests continued to pass.
+
+## Issue 3 — Slow loading of the leads list
+
+### Reported symptom
+
+The leads list takes several seconds to load after
+the number of leads grows to a few hundred.
+
+### Root cause
+
+The GET /api/leads endpoint suffered from an N+1
+query problem.
+
+After retrieving the visible leads, the application
+executed an additional query for each assigned owner
+and another query to count notes for every lead.
+
+With 400 seeded leads, including 267 assigned leads,
+the endpoint executed 669 database queries, including
+the current user lookup.
+
+The production database has approximately 10 ms of
+network latency per query. Simulating this latency
+reproduced a response time of approximately 6.93 seconds.
+
+### Fix
+
+Replaced the per-lead database queries with a single
+SQL query using LEFT JOIN, GROUP BY and COUNT(notes.id).
+
+LEFT JOIN preserves unassigned leads and leads without
+notes. COUNT(notes.id) correctly returns zero when a
+lead has no associated notes.
+
+The existing access control conditions, response
+structure and descending creation-date ordering
+were preserved.
+
+### Regression test
+
+File: test/lead-list.test.js
+
+The test counts database reads while requesting
+two leads and then 400 leads.
+
+It verifies that the number of database reads remains
+constant as the dataset grows. It also checks owner
+names, note counts and unassigned leads.
+
+Query counts are used instead of execution-time
+thresholds to keep the test reliable across different
+machines and environments.
+
+### Verification
+
+Before the fix:
+- 2 leads: 5 database reads.
+- 400 test leads: 668 database reads.
+- 400 seeded leads: 669 database reads.
+- 7 tests passed, 1 failed.
+
+After the fix:
+- 2 leads: 2 database reads.
+- 400 test leads: 2 database reads.
+- 400 seeded leads: 2 database reads.
+- All 8 tests passed.
+
+Complete API responses were identical before and
+after the optimization for all five seeded users.
+
+### Additional observation
+
+Both manager accounts could already access all 400
+seeded leads despite the team-only rule described in
+server/lib/access.js. This existing behaviour was
+preserved as part of the performance optimization.
