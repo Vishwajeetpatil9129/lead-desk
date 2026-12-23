@@ -198,3 +198,75 @@ Both manager accounts could already access all 400
 seeded leads despite the team-only rule described in
 server/lib/access.js. This existing behaviour was
 preserved as part of the performance optimization.
+
+## 4. Managers could access leads from other teams
+
+### Reported Issue
+
+A Sales manager reported being able to view leads belonging
+to the Accounts team.
+
+### Investigation
+
+While investigating the previous performance issue, I noticed
+that both managers could access leads across teams.
+
+I reviewed the authorization logic in `server/lib/access.js`
+and traced how permissions were applied across the lead-related
+API endpoints.
+
+The investigation also revealed that individual lead details
+and note creation did not enforce team and ownership restrictions.
+
+### Root Cause
+
+The `leadScope()` function treated managers and administrators
+equally, granting both unrestricted access to leads.
+
+Additionally, the lead details and note creation endpoints
+retrieved leads using only their IDs without applying the
+existing authorization rules.
+
+### Fix
+
+Updated `leadScope()` to enforce the following permissions:
+
+- Admins can access all leads.
+- Managers can access leads belonging to their own team.
+- Members can access leads within their team that are assigned
+  to them or unassigned.
+
+Added a shared `findVisibleLead()` helper to enforce the same
+permissions when retrieving lead details and creating notes.
+
+Inaccessible leads return HTTP 404, consistent with the
+existing behaviour for missing leads.
+
+The previous lead-list performance optimization was preserved.
+
+### Regression Test
+
+`test/access.test.js`
+
+Added 18 regression tests covering six users across three
+operations:
+
+- Listing permitted leads.
+- Accessing individual lead details and notes.
+- Creating notes on permitted leads.
+
+The tests also verify that unauthorized requests cannot
+create records in the notes table.
+
+### Verification
+
+Before the fix:
+- 14 tests passed.
+- 12 tests failed.
+
+After the fix:
+- All 26 tests passed.
+- Unauthorized lead access and note creation were prevented
+  in the regression tests.
+- Existing functionality and performance tests continued
+  to pass.
